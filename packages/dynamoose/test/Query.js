@@ -2151,4 +2151,41 @@ describe("Query", () => {
 			});
 		});
 	});
+
+	describe("Nested attributes named like a key attribute", () => {
+		// A nested segment's placeholder isn't the key attribute, so its condition stays in the FilterExpression.
+		let Pet;
+		beforeEach(() => {
+			queryPromiseResolver = () => ({"Items": []});
+			Pet = dynamoose.model("Pet", {"id": {"type": String, "hashKey": true}, "kind": {"type": String, "rangeKey": true}, "owner": {"type": String, "index": {"type": "global", "rangeKey": "status", "name": "ownerStatusGI"}}, "status": String, "meta": {"type": Object, "schema": {"status": String, "owner": String, "kind": String}}});
+			new dynamoose.Table("Pet", [Pet]);
+		});
+
+		it("Should keep a nested segment named like the index's range key in the FilterExpression", async () => {
+			await Pet.query("owner").eq("o").filter("meta.status").eq("a").using("ownerStatusGI").exec();
+			expect(queryParams).toEqual({
+				"TableName": "Pet",
+				"IndexName": "ownerStatusGI",
+				"KeyConditionExpression": "#qha = :qhv",
+				"FilterExpression": "#a1_0.#a1_1 = :v1",
+				"ExpressionAttributeNames": {"#qha": "owner", "#a1_0": "meta", "#a1_1": "status"},
+				"ExpressionAttributeValues": {":qhv": {"S": "o"}, ":v1": {"S": "a"}}
+			});
+		});
+
+		it("Should keep a nested segment named like the index's hash key in the FilterExpression when it comes first", async () => {
+			await Pet.query("meta.owner").eq("a").where("owner").eq("o").using("ownerStatusGI").exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("#a0_0.#a0_1 = :v0");
+			expect(queryParams.ExpressionAttributeNames).toEqual({"#qha": "owner", "#a0_0": "meta", "#a0_1": "owner"});
+			expect(queryParams.ExpressionAttributeValues).toEqual({":qhv": {"S": "o"}, ":v0": {"S": "a"}});
+		});
+
+		it("Should keep a nested segment named like the table's range key in the FilterExpression", async () => {
+			await Pet.query("id").eq("i").filter("meta.kind").eq("a").exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("#a1_0.#a1_1 = :v1");
+			expect(queryParams.ExpressionAttributeNames).toEqual({"#qha": "id", "#a1_0": "meta", "#a1_1": "kind"});
+		});
+	});
 });
