@@ -552,6 +552,7 @@ Item.prepareForObjectFromSchema = async function<T extends InternalPropertiesCla
 	}
 	return object;
 };
+const isListPathCache = new WeakMap<Schema, Map<string, boolean>>();
 // This function will return a list of attributes combining both the schema attributes with the item attributes. This also takes into account all attributes that could exist (ex. properties in sets that don't exist in item), adding the indexes for each item in the item set.
 // https://stackoverflow.com/a/59928314/894067
 Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Promise<string[]> {
@@ -566,22 +567,39 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 			node = node[part];
 		});
 	});
+	// A `0` in the tree is a list index where the schema has a list, and otherwise the name of a map property (such as `data.0`). Whether a path is a list doesn't change for a schema, so it's found once per schema. A schema without number-named properties has only list indices.
+	const hasNumberNamedProperties = schema.getInternalProperties(internalProperties).hasNumberNamedProperties();
+	const isList = (key: string): boolean => {
+		let isListPath = isListPathCache.get(schema);
+		if (!isListPath) {
+			isListPath = new Map<string, boolean>();
+			isListPathCache.set(schema, isListPath);
+		}
+		if (!isListPath.has(key)) {
+			let types: string[] = [];
+			try {
+				types = [].concat(schema.getAttributeType(key));
+			} catch (e) {} // eslint-disable-line no-empty
+			isListPath.set(key, types.includes("L"));
+		}
+		return isListPath.get(key);
+	};
 	// explore the tree
-	function traverse (node, treeNode, outPath, callback): void {
+	function traverse (node, treeNode, outPath, callback, standardPath = ""): void {
 		callback(outPath);
 		if (Object.keys(treeNode).length === 0) { // a leaf
 			return;
 		}
 
 		Object.keys(treeNode).forEach((attr) => {
-			if (attr === "0") {
+			if (attr === "0" && (!hasNumberNamedProperties || isList(standardPath))) {
 				// We check for empty objects here (added `typeof node === "object" && Object.keys(node).length == 0`, see PR https://github.com/dynamoose/dynamoose/pull/1034) to handle the use case of 2d arrays, or arrays within arrays. `node` in that case will be an empty object.
 				if (!node || node.length == 0 || typeof node === "object" && Object.keys(node).length == 0) {
 					node = [{}]; // fake the path for arrays
 				}
 				node.forEach((a, index) => {
 					outPath.push(index);
-					traverse(node[index], treeNode[attr], outPath, callback);
+					traverse(node[index], treeNode[attr], outPath, callback, `${standardPath}.0`);
 					outPath.pop();
 				});
 			} else {
@@ -589,7 +607,7 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 					node = {}; // fake the path for properties
 				}
 				outPath.push(attr);
-				traverse(node[attr], treeNode[attr], outPath, callback);
+				traverse(node[attr], treeNode[attr], outPath, callback, standardPath ? `${standardPath}.${attr}` : attr);
 				outPath.pop();
 			}
 		});
@@ -673,7 +691,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			if (validParents.find((parent) => key.startsWith(parent.key) && (parent.infinite || key.split(".").length === parent.key.split(".").length + 1))) {
 				return;
 			}
-			const genericKey = key.replace(/\.\d+/gu, ".0"); // This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema
+			const genericKey = schema.getInternalProperties(internalProperties).standardKey(key); // This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema. A number under a map is a property name, so it stays.
 			const existsInSchema = schemaAttributes.includes(genericKey);
 			if (existsInSchema) {
 				const {isValidType, matchedTypeDetails, typeDetailsArray} = utils.dynamoose.getValueTypeCheckResult(schema, value, genericKey, settings, {"standardKey": true, typeIndexOptionMap});
