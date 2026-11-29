@@ -478,26 +478,28 @@ export class Item extends InternalPropertiesClass<ItemInternalProperties> {
 			return ddb(table.getInternalProperties(internalProperties).instance, "putItem", putItemObj);
 		});
 
+		const resultPromise = (async (): Promise<Item> => {
+			await promise;
+			this.getInternalProperties(internalProperties).storedInDynamo = true;
+
+			// First apply custom types conversion to the current item
+			// `saveUnknown` keeps the attributes the schema's saveUnknown setting allows, as `Model.get` does.
+			await this.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "typeCheck": false, "saveUnknown": true, "populate": false});
+
+			const returnItem = new (this.getInternalProperties(internalProperties).model).Item(savedItem as any);
+			returnItem.getInternalProperties(internalProperties).storedInDynamo = true;
+
+			// Apply custom types conversion and the schema's alias names, so the item looks as `Model.get` returns it. Without population: the write already succeeded, so a reference read must not be able to fail it.
+			await returnItem.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "saveUnknown": true, "mapAttributes": true, "populate": false});
+
+			return returnItem;
+		})();
+
 		if (callback) {
 			const localCallback: CallbackType<Item, any> = callback as CallbackType<Item, any>;
-			promise.then(() => {
-				this.getInternalProperties(internalProperties).storedInDynamo = true;
-
-				const returnItem = new (this.getInternalProperties(internalProperties).model).Item(savedItem as any);
-				returnItem.getInternalProperties(internalProperties).storedInDynamo = true;
-
-				localCallback(null, returnItem);
-			}).catch((error) => callback(error));
+			resultPromise.then((returnItem) => localCallback(null, returnItem), (error) => localCallback(error));
 		} else {
-			return (async (): Promise<Item> => {
-				await promise;
-				this.getInternalProperties(internalProperties).storedInDynamo = true;
-
-				const returnItem = new (this.getInternalProperties(internalProperties).model).Item(savedItem as any);
-				returnItem.getInternalProperties(internalProperties).storedInDynamo = true;
-
-				return returnItem;
-			})();
+			return resultPromise;
 		}
 	}
 
@@ -552,6 +554,7 @@ Item.prepareForObjectFromSchema = async function<T extends InternalPropertiesCla
 	}
 	return object;
 };
+const isListPathCache = new WeakMap<Schema, Map<string, boolean>>();
 // This function will return a list of attributes combining both the schema attributes with the item attributes. This also takes into account all attributes that could exist (ex. properties in sets that don't exist in item), adding the indexes for each item in the item set.
 // https://stackoverflow.com/a/59928314/894067
 Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Promise<string[]> {
@@ -566,22 +569,39 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 			node = node[part];
 		});
 	});
+	// A `0` in the tree is a list index where the schema has a list, and otherwise the name of a map property (such as `data.0`). Whether a path is a list doesn't change for a schema, so it's found once per schema. A schema without number-named properties has only list indices.
+	const hasNumberNamedProperties = schema.getInternalProperties(internalProperties).hasNumberNamedProperties();
+	const isList = (key: string): boolean => {
+		let isListPath = isListPathCache.get(schema);
+		if (!isListPath) {
+			isListPath = new Map<string, boolean>();
+			isListPathCache.set(schema, isListPath);
+		}
+		if (!isListPath.has(key)) {
+			let types: string[] = [];
+			try {
+				types = [].concat(schema.getAttributeType(key));
+			} catch (e) {} // eslint-disable-line no-empty
+			isListPath.set(key, types.includes("L"));
+		}
+		return isListPath.get(key);
+	};
 	// explore the tree
-	function traverse (node, treeNode, outPath, callback): void {
+	function traverse (node, treeNode, outPath, callback, standardPath = ""): void {
 		callback(outPath);
 		if (Object.keys(treeNode).length === 0) { // a leaf
 			return;
 		}
 
 		Object.keys(treeNode).forEach((attr) => {
-			if (attr === "0") {
-				// We check for empty objects here (added `typeof node === "object" && Object.keys(node).length == 0`, see PR https://github.com/dynamoose/dynamoose/pull/1034) to handle the use case of 2d arrays, or arrays within arrays. `node` in that case will be an empty object.
-				if (!node || node.length == 0 || typeof node === "object" && Object.keys(node).length == 0) {
+			if (attr === "0" && (!hasNumberNamedProperties || isList(standardPath))) {
+				// Anything that isn't a non-empty array has no indices to walk, so we fake the path. This covers a missing node, an empty array, a non-array object, and the empty object used for 2d arrays, or arrays within arrays (see PR https://github.com/dynamoose/dynamoose/pull/1034).
+				if (!Array.isArray(node) || node.length == 0) {
 					node = [{}]; // fake the path for arrays
 				}
 				node.forEach((a, index) => {
 					outPath.push(index);
-					traverse(node[index], treeNode[attr], outPath, callback);
+					traverse(node[index], treeNode[attr], outPath, callback, `${standardPath}.0`);
 					outPath.pop();
 				});
 			} else {
@@ -589,7 +609,7 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 					node = {}; // fake the path for properties
 				}
 				outPath.push(attr);
-				traverse(node[attr], treeNode[attr], outPath, callback);
+				traverse(node[attr], treeNode[attr], outPath, callback, standardPath ? `${standardPath}.${attr}` : attr);
 				outPath.pop();
 			}
 		});
@@ -599,6 +619,8 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 	const result = out.slice(1);
 	return result;
 };
+// `Item.attributesWithSchema` lists the attributes that could exist, so for an empty list it lists the paths of a first element. An element past the end of its list doesn't exist, so the default pass and the required check leave it alone.
+const isPastEndOfList = (parentValue: any, key: string): boolean => Array.isArray(parentValue) && Number(key.slice(key.lastIndexOf(".") + 1)) >= parentValue.length;
 export interface ItemObjectFromSchemaSettings {
 	type: "toDynamo" | "fromDynamo";
 	schema?: Schema;
@@ -609,6 +631,10 @@ export interface ItemObjectFromSchemaSettings {
 	customTypesDynamo?: boolean;
 	validate?: boolean;
 	required?: boolean | "nested";
+	// With `required: "nested"`, the paths whose attributes are checked. Without it, every key of the object is a path.
+	requiredPaths?: string[];
+	// With `requiredPaths`: the schema's required attributes at or under them. When each of their values is there, the required check has nothing to find, so it doesn't walk the object.
+	requiredAttributes?: string[];
 	enum?: boolean;
 	populate?: boolean;
 	combine?: boolean;
@@ -671,7 +697,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			if (validParents.find((parent) => key.startsWith(parent.key) && (parent.infinite || key.split(".").length === parent.key.split(".").length + 1))) {
 				return;
 			}
-			const genericKey = key.replace(/\.\d+/gu, ".0"); // This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema
+			const genericKey = schema.getInternalProperties(internalProperties).standardKey(key); // This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema. A number under a map is a property name, so it stays.
 			const existsInSchema = schemaAttributes.includes(genericKey);
 			if (existsInSchema) {
 				const {isValidType, matchedTypeDetails, typeDetailsArray} = utils.dynamoose.getValueTypeCheckResult(schema, value, genericKey, settings, {"standardKey": true, typeIndexOptionMap});
@@ -715,7 +741,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 					const {isValidType, typeDetailsArray} = utils.dynamoose.getValueTypeCheckResult(schema, defaultValue, key, settings, {typeIndexOptionMap});
 					if (!isValidType) {
 						throw new Error.TypeMismatch(`Expected ${key} to be of type ${typeDetailsArray.map((detail) => detail.dynamicName ? detail.dynamicName() : detail.name.toLowerCase()).join(", ")}, instead found type ${typeof defaultValue}.`);
-					} else if (typeof parentValue !== "undefined" && parentValue !== null) {
+					} else if (typeof parentValue !== "undefined" && parentValue !== null && !isPastEndOfList(parentValue, key)) {
 						utils.object.set(returnObject, key, defaultValue);
 					}
 				}
@@ -729,12 +755,14 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			const isValueUndefined = typeof value === "undefined" || value === null;
 			if (!isValueUndefined) {
 				const typeDetails = utils.dynamoose.getValueTypeCheckResult(schema, value, key, settings, {typeIndexOptionMap}).matchedTypeDetails as DynamoDBTypeResult;
-				const {customType} = typeDetails;
-				const {"type": typeInfo} = typeDetails.isOfType(value as ValueType);
-				const isCorrectTypeAlready = typeInfo === (settings.type === "toDynamo" ? "underlying" : "main");
-				if (customType && customType.functions[settings.type] && !isCorrectTypeAlready) {
-					const customValue = customType.functions[settings.type](value);
-					utils.object.set(returnObject, key, customValue);
+				if (typeDetails) {
+					const {customType} = typeDetails;
+					const {"type": typeInfo} = typeDetails.isOfType(value as ValueType);
+					const isCorrectTypeAlready = typeInfo === (settings.type === "toDynamo" ? "underlying" : "main");
+					if (customType && customType.functions[settings.type] && !isCorrectTypeAlready) {
+						const customValue = customType.functions[settings.type](value);
+						utils.object.set(returnObject, key, customValue);
+					}
 				}
 			}
 		});
@@ -829,10 +857,13 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			}
 		}
 	}
-	if (settings.required) {
+	// Merge mode passes the required attributes it writes. When each of their values is there, none can be missing and the walk below is skipped. Otherwise it runs, and reports the first missing one as it always has.
+	const requiredValuesPresent = Boolean(settings.requiredAttributes) && settings.requiredAttributes.every((attribute) => utils.dynamoose.required_values_present(returnObject, attribute));
+	if (settings.required && !requiredValuesPresent) {
 		let attributesToCheck = await Item.attributesWithSchema(returnObject, model);
 		if (settings.required === "nested") {
-			attributesToCheck = attributesToCheck.filter((attribute) => utils.object.keys(returnObject).find((key) => attribute === key || attribute.startsWith(key + ".")));
+			const paths = settings.requiredPaths || utils.object.keys(returnObject);
+			attributesToCheck = attributesToCheck.filter((attribute) => paths.find((key) => attribute === key || attribute.startsWith(key + ".")));
 		}
 		await Promise.all(attributesToCheck.map(async (key) => {
 			const check = async (): Promise<void> => {
@@ -845,7 +876,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			if (parentKey) {
 				const parentValue = utils.object.get(returnObject, parentKey);
 				const isParentValueUndefined = typeof parentValue === "undefined" || parentValue === null;
-				if (!isParentValueUndefined) {
+				if (!isParentValueUndefined && !isPastEndOfList(parentValue, key)) {
 					await check();
 				}
 			} else {
@@ -883,7 +914,8 @@ Item.prototype.toDynamo = async function (this: Item, settings: Partial<ItemObje
 // This function will modify the item to conform to the Schema
 Item.prototype.conformToSchema = async function (this: Item, settings: ItemObjectFromSchemaSettings = {"type": "fromDynamo"}): Promise<Item> {
 	let item = this;
-	if (settings.type === "fromDynamo") {
+	// `populate: false` skips the table's response population, for an item that was just written rather than read.
+	if (settings.type === "fromDynamo" && settings.populate !== false) {
 		item = await this.prepareForResponse();
 	}
 	const model = item.getInternalProperties(internalProperties).model;
@@ -901,7 +933,7 @@ Item.prototype.conformToSchema = async function (this: Item, settings: ItemObjec
 
 		for (const key in mapSettingObject) {
 			const expectedObjectValue = utils.object.get(expectedObject, key);
-			if (expectedObjectValue) {
+			if (expectedObjectValue !== undefined) {
 				utils.object.set(this as any, key, expectedObjectValue);
 			}
 		}
