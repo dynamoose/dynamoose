@@ -728,6 +728,51 @@ describe("Item", () => {
 					return expect(callType.func(user).bind(user)()).rejects.toEqual(new CustomError.ValidationError("friends.1.addresses.1.country is a required property but has no value when trying to save item"));
 				});
 
+				it("Should save an empty list whose elements are required", async () => {
+					putItemFunction = () => Promise.resolve();
+					User = dynamoose.model("User", {"id": Number, "tags": {"type": Array, "schema": [{"type": String, "required": true}]}}, {"create": false, "waitForActive": false});
+					new dynamoose.Table("User", [User]);
+					user = new User({"id": 1, "tags": []});
+					await callType.func(user).bind(user)();
+					expect(putParams[0].Item).toEqual({"id": {"N": "1"}, "tags": {"L": []}});
+				});
+
+				it("Should save empty lists inside a list whose elements are required", async () => {
+					putItemFunction = () => Promise.resolve();
+					User = dynamoose.model("User", {"id": Number, "grid": {"type": Array, "schema": [{"type": Array, "schema": [{"type": String, "required": true}]}]}}, {"create": false, "waitForActive": false});
+					new dynamoose.Table("User", [User]);
+					user = new User({"id": 1, "grid": [["a"], []]});
+					await callType.func(user).bind(user)();
+					expect(putParams[0].Item).toEqual({"id": {"N": "1"}, "grid": {"L": [{"L": [{"S": "a"}]}, {"L": []}]}});
+				});
+
+				it("Should throw error if an element of a list of required values is null", () => {
+					putItemFunction = () => Promise.resolve();
+					User = dynamoose.model("User", {"id": Number, "tags": {"type": Array, "schema": [{"type": [String, dynamoose.type.NULL], "required": true}]}}, {"create": false, "waitForActive": false});
+					new dynamoose.Table("User", [User]);
+					user = new User({"id": 1, "tags": ["a", null]});
+
+					return expect(callType.func(user).bind(user)()).rejects.toEqual(new CustomError.ValidationError("tags.1 is a required property but has no value when trying to save item"));
+				});
+
+				it("Should save an empty list whose elements have a default as an empty list", async () => {
+					putItemFunction = () => Promise.resolve();
+					User = dynamoose.model("User", {"id": Number, "tags": {"type": Array, "schema": [{"type": String, "default": "x"}]}}, {"create": false, "waitForActive": false});
+					new dynamoose.Table("User", [User]);
+					user = new User({"id": 1, "tags": []});
+					await callType.func(user).bind(user)();
+					expect(putParams[0].Item).toEqual({"id": {"N": "1"}, "tags": {"L": []}});
+				});
+
+				it("Should not add a list whose elements have a default when the item has no list", async () => {
+					putItemFunction = () => Promise.resolve();
+					User = dynamoose.model("User", {"id": Number, "tags": {"type": Array, "schema": [{"type": String, "default": "x"}]}}, {"create": false, "waitForActive": false});
+					new dynamoose.Table("User", [User]);
+					user = new User({"id": 1});
+					await callType.func(user).bind(user)();
+					expect(putParams[0].Item).toEqual({"id": {"N": "1"}});
+				});
+
 				it("Should save with correct object with expires set to a number", async () => {
 					putItemFunction = () => Promise.resolve();
 					User = dynamoose.model("User", new Schema({"id": Number, "name": String}));
