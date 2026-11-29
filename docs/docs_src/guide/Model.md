@@ -423,7 +423,9 @@ await User.update({"id": 1}, {"$SET": {"data": {"profile": {"name": "Charlie"}}}
 // UpdateExpression: SET #a0.#a1.#a2 = :v3
 ```
 
-Only plain objects are flattened. Arrays, Sets, Dates, and Buffers nested inside an object are always written as single leaf values.
+Only plain objects are flattened. Arrays, Sets, Dates, and Buffers nested inside an object are always written as single leaf values, and so is an empty object. Required properties inside a value written whole (such as each object in an array) are still checked; only the properties a merged map leaves out are not.
+
+A property set to `undefined` is left out, as if it wasn't passed, and a map with nothing left to write is left out of the update. An empty object passed as the attribute itself (`{"data": {}}`) replaces the attribute with an empty map, as it does without `merge`.
 
 A nested document path can only be written when the parent map already exists on the item. If the attribute may not exist yet, leave `merge` unset so the whole map is written in one operation.
 

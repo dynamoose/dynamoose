@@ -484,13 +484,13 @@ export class Item extends InternalPropertiesClass<ItemInternalProperties> {
 
 			// First apply custom types conversion to the current item
 			// `saveUnknown` keeps the attributes the schema's saveUnknown setting allows, as `Model.get` does.
-			await this.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "typeCheck": false, "saveUnknown": true});
+			await this.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "typeCheck": false, "saveUnknown": true, "populate": false});
 
 			const returnItem = new (this.getInternalProperties(internalProperties).model).Item(savedItem as any);
 			returnItem.getInternalProperties(internalProperties).storedInDynamo = true;
 
-			// Apply custom types conversion and the schema's alias names, so the item looks as `Model.get` returns it
-			await returnItem.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "saveUnknown": true, "mapAttributes": true});
+			// Apply custom types conversion and the schema's alias names, so the item looks as `Model.get` returns it. Without population: the write already succeeded, so a reference read must not be able to fail it.
+			await returnItem.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "saveUnknown": true, "mapAttributes": true, "populate": false});
 
 			return returnItem;
 		})();
@@ -631,6 +631,8 @@ export interface ItemObjectFromSchemaSettings {
 	customTypesDynamo?: boolean;
 	validate?: boolean;
 	required?: boolean | "nested";
+	// With `required: "nested"`, the paths whose attributes are checked. Without it, every key of the object is a path.
+	requiredPaths?: string[];
 	enum?: boolean;
 	populate?: boolean;
 	combine?: boolean;
@@ -856,7 +858,8 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 	if (settings.required) {
 		let attributesToCheck = await Item.attributesWithSchema(returnObject, model);
 		if (settings.required === "nested") {
-			attributesToCheck = attributesToCheck.filter((attribute) => utils.object.keys(returnObject).find((key) => attribute === key || attribute.startsWith(key + ".")));
+			const paths = settings.requiredPaths || utils.object.keys(returnObject);
+			attributesToCheck = attributesToCheck.filter((attribute) => paths.find((key) => attribute === key || attribute.startsWith(key + ".")));
 		}
 		await Promise.all(attributesToCheck.map(async (key) => {
 			const check = async (): Promise<void> => {
@@ -907,7 +910,8 @@ Item.prototype.toDynamo = async function (this: Item, settings: Partial<ItemObje
 // This function will modify the item to conform to the Schema
 Item.prototype.conformToSchema = async function (this: Item, settings: ItemObjectFromSchemaSettings = {"type": "fromDynamo"}): Promise<Item> {
 	let item = this;
-	if (settings.type === "fromDynamo") {
+	// `populate: false` skips the table's response population, for an item that was just written rather than read.
+	if (settings.type === "fromDynamo" && settings.populate !== false) {
 		item = await this.prepareForResponse();
 	}
 	const model = item.getInternalProperties(internalProperties).model;
@@ -925,7 +929,7 @@ Item.prototype.conformToSchema = async function (this: Item, settings: ItemObjec
 
 		for (const key in mapSettingObject) {
 			const expectedObjectValue = utils.object.get(expectedObject, key);
-			if (expectedObjectValue) {
+			if (expectedObjectValue !== undefined) {
 				utils.object.set(this as any, key, expectedObjectValue);
 			}
 		}

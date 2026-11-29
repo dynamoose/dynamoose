@@ -2187,6 +2187,29 @@ describe("Model", () => {
 			expect(byAlias.toJSON()).toEqual({"email": "a@b.c", "name": "Bob"});
 			expect(byName.toJSON()).toEqual({"pk": "a@b.c", "n": "Bob"});
 		});
+
+		it("Should keep an aliased attribute whose value is 0, false or an empty string", async () => {
+			const Counter = dynamoose.model("Counter", {"pk": {"type": String, "hashKey": true, "alias": "id"}, "c": {"type": Number, "alias": "count"}, "f": {"type": Boolean, "alias": "flag"}, "l": {"type": String, "alias": "label"}});
+			new dynamoose.Table("Counter", [Counter], {"create": false, "waitForActive": false});
+			const item = await Counter.create({"id": "1", "count": 0, "flag": false, "label": ""});
+			expect(item.toJSON()).toEqual({"id": "1", "count": 0, "flag": false, "label": ""});
+		});
+
+		it("Should not populate the item item.save resolves with when the table populates responses", async () => {
+			const User = dynamoose.model("User", {"id": Number, "name": String, "parent": dynamoose.type.THIS});
+			new dynamoose.Table("User", [User], {"create": false, "waitForActive": false, "populate": "*"});
+			let getItemTimesCalled = 0;
+			dynamoose.aws.ddb.set({
+				"putItem": () => Promise.resolve({}),
+				"getItem": () => {
+					getItemTimesCalled++;
+					return Promise.reject(new Error("getItem should not be called"));
+				}
+			});
+			const item = await new User({"id": 1, "name": "Charlie", "parent": 2}).save();
+			expect(item.toJSON()).toEqual({"id": 1, "name": "Charlie", "parent": 2});
+			expect(getItemTimesCalled).toEqual(0);
+		});
 	});
 
 	describe("model.batchPut()", () => {
@@ -3957,6 +3980,126 @@ describe("Model", () => {
 					expect(updateItemParams).toBeInstanceOf(Object);
 					expect(updateItemParams.UpdateExpression).toContain("#a0.#a");
 					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(expect.arrayContaining(["data", "profile", "name"]));
+				});
+
+				// DynamoDB rejects an update whose expression uses a placeholder the request doesn't define, or whose request defines a placeholder the expression doesn't use.
+				const expectEveryPlaceholderUsedAndDefined = (params) => {
+					const used = params.UpdateExpression.match(/[#:][a-z]\d+/gu);
+					expect([...new Set(used)].sort()).toEqual([...Object.keys(params.ExpressionAttributeNames), ...Object.keys(params.ExpressionAttributeValues || {})].sort());
+				};
+
+				it("Should convert a merged value by its own path, not by a top-level attribute with the same name", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					const schema = new dynamoose.Schema({"id": Number, "tags": {"type": Set, "schema": [String]}, "data": {"type": Object}}, {"saveUnknown": true});
+					User = dynamoose.model("User", schema);
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"tags": ["a", "a"]}}, {"merge": true});
+					expect(updateItemParams.UpdateExpression).toEqual("SET #a0.#a1 = :v1");
+					expect(updateItemParams.ExpressionAttributeNames).toEqual({"#a0": "data", "#a1": "tags"});
+					expect(updateItemParams.ExpressionAttributeValues).toEqual({":v1": {"L": [{"S": "a"}, {"S": "a"}]}});
+				});
+
+				it("Should leave out an undefined property of a typed map when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": String, "age": Number}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"name": undefined, "age": 30}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["data", "age"]);
+					expect(Object.values(updateItemParams.ExpressionAttributeValues)).toEqual([{"N": "30"}]);
+				});
+
+				it("Should leave out an undefined property of an untyped map when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					const schema = new dynamoose.Schema({"id": Number, "data": {"type": Object}}, {"saveUnknown": true});
+					User = dynamoose.model("User", schema);
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"profile": {"name": undefined}, "age": 30}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["data", "age"]);
+					expect(Object.values(updateItemParams.ExpressionAttributeValues)).toEqual([{"N": "30"}]);
+				});
+
+				it("Should leave out a map whose properties are all undefined when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "name": String, "data": {"type": Object, "schema": {"name": String}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"name": "Bob", "data": {"name": undefined}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["name"]);
+				});
+
+				it("Should leave out an untyped map whose properties are all undefined when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					const schema = new dynamoose.Schema({"id": Number, "name": String, "data": {"type": Object}}, {"saveUnknown": true});
+					User = dynamoose.model("User", schema);
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"name": "Bob", "data": {"profile": {"name": undefined}}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["name"]);
+				});
+
+				it("Should leave out a typed map whose set function returns undefined when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "name": String, "data": {"type": Object, "schema": {"name": String}, "set": () => undefined}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"name": "Bob", "data": {"name": "Charlie"}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["name"]);
+				});
+
+				it("Should leave out a typed map the schema filters down to nothing when {merge: true} is passed", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "name": String, "data": {"type": Object, "schema": {"name": String}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"name": "Bob", "data": {"unknown": "x"}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["name"]);
+				});
+
+				it("Should replace a typed map with an empty map when {merge: true} is passed with an empty object", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "name": String, "data": {"type": Object, "schema": {"name": String}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"name": "Bob", "data": {}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(updateItemParams.UpdateExpression).toEqual("SET #a0 = :v0, #a1 = :v1");
+					expect(updateItemParams.ExpressionAttributeNames).toEqual({"#a0": "name", "#a1": "data"});
+					expect(updateItemParams.ExpressionAttributeValues).toEqual({":v0": {"S": "Bob"}, ":v1": {"M": {}}});
+				});
+
+				it("Should check required properties inside an array that {merge: true} writes as a whole", () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": {"type": String, "required": true}, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}}}]}}}});
+					new dynamoose.Table("User", [User]);
+
+					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{}]}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.people.0.id is a required property but has no value when trying to save item"));
+				});
+
+				it("Should check required properties inside an empty map that {merge: true} writes as a whole", () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": {"type": String, "required": true}, "address": {"type": Object, "schema": {"street": {"type": String, "required": true}}}}}});
+					new dynamoose.Table("User", [User]);
+
+					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"address": {}}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.address.street is a required property but has no value when trying to save item"));
+				});
+
+				it("Should still skip required properties a merged map leaves out", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": {"type": String, "required": true}, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}}}]}}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{"id": 1}]}}, {"merge": true});
+					expectEveryPlaceholderUsedAndDefined(updateItemParams);
+					expect(Object.values(updateItemParams.ExpressionAttributeNames)).toEqual(["data", "people"]);
 				});
 
 				it("Should use default value if deleting property", async () => {
