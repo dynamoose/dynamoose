@@ -14,6 +14,10 @@
 
 - Added support for enabling and configuring DynamoDB Streams through Table options
 
+### Performance
+
+- Improved performance of the required check when saving an item (about 7% faster for an item with a 20-element list of objects, and 9% for nested maps). The check read the `required` setting and the value of every attribute, every list element included; it now reads the setting once per attribute and skips the values of attributes that aren't required. A `required` function still runs for each element
+
 ### Bug Fixes
 
 - Fixed an empty list (`[]`) of an attribute whose list elements are `required` failing with `ValidationError: tags.0 is a required property`, in `item.save`, `Model.create` and `Model.update`, including empty lists inside a list. Also fixed an empty list of an attribute whose list elements have a `default` being saved with one element set to that default instead of empty. A list of objects already behaved this way, and a missing list is unchanged

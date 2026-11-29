@@ -7,6 +7,59 @@ const utils = require("../dist/utils").default;
 const Internal = require("../dist/Internal").default;
 const {internalProperties} = Internal.General;
 
+describe("Required check across list elements", () => {
+	// The required setting of an attribute is the same for every element of a list, so the check reads it once per attribute. A `required` function still runs for each element.
+	let putParams;
+	beforeEach(() => {
+		putParams = null;
+		dynamoose.aws.ddb.set({
+			"putItem": (params) => {
+				putParams = params;
+				return Promise.resolve({});
+			}
+		});
+	});
+	afterEach(() => {
+		dynamoose.aws.ddb.revert();
+	});
+	const model = (name, schema) => {
+		const Model = dynamoose.model(name, schema);
+		new dynamoose.Table(name, [Model], {"create": false, "waitForActive": false});
+		return Model;
+	};
+
+	it("Should save a list whose elements have every required property", async () => {
+		const User = model("User", {"id": Number, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}, "name": String}}]}});
+		await new User({"id": 1, "people": [{"id": 1, "name": "a"}, {"id": 2}, {"id": 3, "name": "c"}]}).save();
+		expect(putParams.Item.people.L).toHaveLength(3);
+	});
+
+	it("Should throw error for the first element missing a required property", () => {
+		const User = model("User", {"id": Number, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}, "name": String}}]}});
+		return expect(new User({"id": 1, "people": [{"id": 1}, {"id": 2}, {"name": "c"}, {"name": "d"}]}).save()).rejects.toEqual(new CustomError.ValidationError("people.2.id is a required property but has no value when trying to save item"));
+	});
+
+	it("Should call a required function for each element of a list", async () => {
+		let calls = 0;
+		const User = model("User", {"id": Number, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": () => {
+			calls++;
+			return true;
+		}}}}]}});
+		await new User({"id": 1, "people": [{"id": 1}, {"id": 2}, {"id": 3}]}).save();
+		expect(calls).toEqual(3);
+	});
+
+	it("Should throw error when a required function returns true for an element missing the property", () => {
+		const User = model("User", {"id": Number, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": () => true}}}]}});
+		return expect(new User({"id": 1, "people": [{"id": 1}, {}]}).save()).rejects.toEqual(new CustomError.ValidationError("people.1.id is a required property but has no value when trying to save item"));
+	});
+
+	it("Should check each type's required setting of an attribute with several types", () => {
+		const User = model("User", {"id": Number, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": [{"type": Number, "required": false}, {"type": String, "required": true}]}}]}});
+		return expect(new User({"id": 1, "people": [{"id": 1}, {}]}).save()).rejects.toEqual(new CustomError.ValidationError("people.1.id is a required property but has no value when trying to save item"));
+	});
+});
+
 describe("Item", () => {
 	beforeEach(() => {
 		dynamoose.Table.defaults.set({
