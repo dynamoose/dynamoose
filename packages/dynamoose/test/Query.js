@@ -67,9 +67,12 @@ describe("Query", () => {
 			expect(Model.query().exec).toBeInstanceOf(Function);
 		});
 
-		it("Should return a promise", () => {
+		it("Should return a promise", async () => {
 			queryPromiseResolver = () => ({"Items": []});
-			expect(Model.query("name").eq("Charlie").exec()).toBeInstanceOf(Promise);
+			const promise = Model.query("name").eq("Charlie").exec();
+			expect(promise).toBeInstanceOf(Promise);
+			// Wait for the request, which would otherwise reach DynamoDB after this test removes the mock.
+			await promise;
 		});
 
 		const functionCallTypes = [
@@ -339,45 +342,20 @@ describe("Query", () => {
 					});
 				});
 
-				it("Should send correct request on query.exec using range key as exists comparison", async () => {
+				it("Should refuse before sending a query using range key as exists comparison", async () => {
 					queryPromiseResolver = () => ({"Items": []});
 					Model = dynamoose.model("Cat", {"id": String, "name": {"type": String, "index": {"type": "global", "rangeKey": "age"}}, "age": Number});
 					new dynamoose.Table("Cat", [Model]);
-					await callType.func(Model.query("name").eq("Charlie").where("age").exists().exec).bind(Model.query("name").eq("Charlie").where("age").exists())();
-					expect(queryParams).toEqual({
-						"TableName": "Cat",
-						"IndexName": "nameGlobalIndex",
-						"ExpressionAttributeNames": {
-							"#qha": "name",
-							"#a1": "age"
-						},
-						"ExpressionAttributeValues": {
-							":qhv": {"S": "Charlie"}
-						},
-						"KeyConditionExpression": "#qha = :qhv",
-						"FilterExpression": "attribute_exists (#a1)"
-					});
+					await expect(callType.func(Model.query("name").eq("Charlie").where("age").exists().exec).bind(Model.query("name").eq("Charlie").where("age").exists())()).rejects.toEqual(new CustomError.InvalidParameter("The query on index \"nameGlobalIndex\" filters on its key attribute \"age\", which DynamoDB refuses. A key attribute takes only a key condition (=, <, <=, >, >=, BETWEEN or begins_with). For a set of values, run one query per value, or query an index where \"age\" isn't a key."));
+					expect(queryParams).toBeNull();
 				});
 
-				it("Should send correct request on query.exec using range key as contains comparison", async () => {
+				it("Should refuse before sending a query using range key as contains comparison", async () => {
 					queryPromiseResolver = () => ({"Items": []});
 					Model = dynamoose.model("Cat", {"id": String, "name": {"type": String, "index": {"type": "global", "rangeKey": "age"}}, "age": Number});
 					new dynamoose.Table("Cat", [Model]);
-					await callType.func(Model.query("name").eq("Charlie").where("age").contains(10).exec).bind(Model.query("name").eq("Charlie").where("age").contains(10))();
-					expect(queryParams).toEqual({
-						"TableName": "Cat",
-						"IndexName": "nameGlobalIndex",
-						"ExpressionAttributeNames": {
-							"#qha": "name",
-							"#a1": "age"
-						},
-						"ExpressionAttributeValues": {
-							":qhv": {"S": "Charlie"},
-							":v1": {"N": "10"}
-						},
-						"KeyConditionExpression": "#qha = :qhv",
-						"FilterExpression": "contains (#a1, :v1)"
-					});
+					await expect(callType.func(Model.query("name").eq("Charlie").where("age").contains(10).exec).bind(Model.query("name").eq("Charlie").where("age").contains(10))()).rejects.toThrow(/query on index "nameGlobalIndex" filters on its key attribute "age"/);
+					expect(queryParams).toBeNull();
 				});
 
 				it("Should send correct request on query.exec using range key as beginsWith comparison", async () => {
@@ -402,20 +380,20 @@ describe("Query", () => {
 
 				it("Should send correct request with 10+ arguments", async () => {
 					queryPromiseResolver = () => ({"Items": []});
-					Model = dynamoose.model("Cat", {"id": String, "name": {"type": String, "index": {"type": "global", "rangeKey": "color"}}, "color": String});
+					Model = dynamoose.model("Cat", {"id": String, "name": {"type": String, "index": {"type": "global", "rangeKey": "color"}}, "color": String, "breed": String});
 					new dynamoose.Table("Cat", [Model]);
 					const functionToTest = Model.query().where("name").eq("Charlie")
 						.where("color").eq("I")
-						.where("color").eq("am")
-						.where("color").eq("a")
-						.where("color").eq("test")
-						.where("color").eq("with")
-						.where("color").eq("more")
-						.where("color").eq("than")
-						.where("color").eq("ten")
-						.where("color").eq("arguments")
-						.where("color").eq("in")
-						.where("color").eq("query");
+						.where("breed").eq("am")
+						.where("breed").eq("a")
+						.where("breed").eq("test")
+						.where("breed").eq("with")
+						.where("breed").eq("more")
+						.where("breed").eq("than")
+						.where("breed").eq("ten")
+						.where("breed").eq("arguments")
+						.where("breed").eq("in")
+						.where("breed").eq("query");
 					await callType.func(functionToTest.exec).bind(functionToTest)();
 					expect(queryParams).toEqual({
 						"TableName": "Cat",
@@ -423,16 +401,16 @@ describe("Query", () => {
 						"ExpressionAttributeNames": {
 							"#qha": "name",
 							"#qra": "color",
-							"#a2": "color",
-							"#a3": "color",
-							"#a4": "color",
-							"#a5": "color",
-							"#a6": "color",
-							"#a7": "color",
-							"#a8": "color",
-							"#a9": "color",
-							"#a10": "color",
-							"#a11": "color"
+							"#a2": "breed",
+							"#a3": "breed",
+							"#a4": "breed",
+							"#a5": "breed",
+							"#a6": "breed",
+							"#a7": "breed",
+							"#a8": "breed",
+							"#a9": "breed",
+							"#a10": "breed",
+							"#a11": "breed"
 						},
 						"ExpressionAttributeValues": {
 							":qhv": {"S": "Charlie"},
@@ -1524,9 +1502,9 @@ describe("Query", () => {
 			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.pending).toEqual({});
 		});
 
-		it("Should throw error with not()", () => {
-			const query = () => Model.query().filter("id").not().beginsWith("test");
-			expect(query).toThrow("BEGINS_WITH can not follow not()");
+		it("Should set NOT_BEGINS_WITH with not()", () => {
+			const query = Model.query().filter("id").not().beginsWith("test");
+			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.conditions).toEqual([{"id": {"type": "NOT_BEGINS_WITH", "value": "test"}}]);
 		});
 
 		it("Should send correct request", async () => {
@@ -1624,9 +1602,9 @@ describe("Query", () => {
 			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.pending).toEqual({});
 		});
 
-		it("Should throw error with not()", () => {
-			const query = () => Model.query().filter("id").not().in(["test", "other"]);
-			expect(query).toThrow("IN can not follow not()");
+		it("Should set NOT_IN with not()", () => {
+			const query = Model.query().filter("id").not().in(["test", "other"]);
+			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.conditions).toEqual([{"id": {"type": "NOT_IN", "value": ["test", "other"]}}]);
 		});
 
 		it("Should send correct request", async () => {
@@ -1687,9 +1665,33 @@ describe("Query", () => {
 			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.pending).toEqual({});
 		});
 
-		it("Should throw error with not()", () => {
-			const query = () => Model.query().filter("id").not().between(1, 2);
-			expect(query).toThrow("BETWEEN can not follow not()");
+		it("Should set NOT_BETWEEN with not()", () => {
+			const query = Model.query().filter("id").not().between(1, 2);
+			expect(query.getInternalProperties(internalProperties).settings.condition.getInternalProperties(internalProperties).settings.conditions).toEqual([{"id": {"type": "NOT_BETWEEN", "value": [1, 2]}}]);
+		});
+	});
+
+	describe("Negated conditions on key attributes", () => {
+		it("Should refuse before sending a negated range key condition, which can't be a key condition", async () => {
+			queryPromiseResolver = () => ({"Items": []});
+			const Dog = dynamoose.model("Dog", {"id": {"type": Number, "hashKey": true}, "name": {"type": String, "rangeKey": true}});
+			new dynamoose.Table("Dog", [Dog]);
+			const error = new CustomError.InvalidParameter("The query on table \"Dog\" filters on its key attribute \"name\", which DynamoDB refuses. A key attribute takes only a key condition (=, <, <=, >, >=, BETWEEN or begins_with). For a set of values, run one query per value, or query an index where \"name\" isn't a key.");
+			await expect(Dog.query("id").eq(1).where("name").not().between("a", "m").exec()).rejects.toEqual(error);
+			await expect(Dog.query("id").eq(1).where("name").not().beginsWith("C").exec()).rejects.toEqual(error);
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should keep a negated condition on an attribute that isn't a key in the FilterExpression", async () => {
+			queryPromiseResolver = () => ({"Items": []});
+			const Dog = dynamoose.model("Dog", {"id": {"type": Number, "hashKey": true}, "name": {"type": String, "rangeKey": true}, "breed": String});
+			new dynamoose.Table("Dog", [Dog]);
+			await Dog.query("id").eq(1).where("breed").not().between("a", "m").exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("NOT (#a1 BETWEEN :v1_1 AND :v1_2)");
+			await Dog.query("id").eq(1).where("breed").not().beginsWith("C").exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("NOT begins_with (#a1, :v1)");
 		});
 	});
 
@@ -1928,6 +1930,59 @@ describe("Query", () => {
 			expect(result.count).toEqual(2);
 			expect(result.queriedCount).toEqual(4);
 			expect(result.lastKey).not.toBeDefined();
+		});
+	});
+
+	describe("A filter on a key attribute of the queried table or index", () => {
+		// DynamoDB refuses a FilterExpression that names a key attribute of the table or index a query uses, so such a query fails before it's sent.
+		let Pet;
+		beforeEach(() => {
+			queryPromiseResolver = () => ({"Items": []});
+			Pet = dynamoose.model("Pet", {"id": {"type": String, "hashKey": true}, "kind": {"type": String, "rangeKey": true}, "owner": {"type": String, "index": {"type": "global", "rangeKey": "status", "name": "ownerStatusGI"}}, "status": String, "age": Number});
+			new dynamoose.Table("Pet", [Pet]);
+		});
+
+		it("Should refuse a second condition on the hash key of the table", async () => {
+			await expect(Pet.query("id").eq("a").where("id").eq("b").exec()).rejects.toThrow(/query on table "Pet" filters on its key attribute "id"/);
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should refuse a condition on the range key of the table that stays in the filter", async () => {
+			await expect(Pet.query("id").eq("a").where("kind").gt("a").where("kind").lt("m").exec()).rejects.toThrow(/query on table "Pet" filters on its key attribute "kind"/);
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should refuse a raw filter that names a key attribute of the index without a placeholder", async () => {
+			const condition = new dynamoose.Condition({"FilterExpression": "#a = :a AND attribute_exists(status) AND NOT size(#a) IN (:b, :c)", "ExpressionAttributeNames": {"#a": "age"}, "ExpressionAttributeValues": {":a": 1, ":b": 2, ":c": 3}});
+			await expect(Pet.query(condition).using("ownerStatusGI").exec()).rejects.toThrow(/query on index "ownerStatusGI" filters on its key attribute "status"/);
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should pass the error to the callback", async () => {
+			const error = await new Promise((resolve) => Pet.query("id").eq("a").where("id").eq("b").exec((err) => resolve(err)));
+			expect(error).toEqual(new CustomError.InvalidParameter("The query on table \"Pet\" filters on its key attribute \"id\", which DynamoDB refuses. A key attribute takes only a key condition (=, <, <=, >, >=, BETWEEN or begins_with). For a set of values, run one query per value, or query an index where \"id\" isn't a key."));
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should filter on a key of the table that the queried index only projects", async () => {
+			await Pet.query("owner").eq("o").filter("id").exists().using("ownerStatusGI").exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("attribute_exists (#a1)");
+		});
+
+		it("Should filter on an attribute that isn't a key", async () => {
+			await Pet.query("id").eq("a").filter("age").gt(1).exec();
+			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
+			expect(queryParams.FilterExpression).toEqual("#a1 > :v1");
+		});
+
+		it("Should leave a scan's filter on a key attribute alone", async () => {
+			dynamoose.aws.ddb.set({"scan": (request) => {
+				queryParams = request;
+				return {"Items": []};
+			}});
+			await Pet.scan("id").exists().exec();
+			expect(queryParams.FilterExpression).toEqual("attribute_exists (#a0)");
 		});
 	});
 });

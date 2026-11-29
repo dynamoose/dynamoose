@@ -158,6 +158,12 @@ Object.getOwnPropertyNames(Condition.prototype).forEach((key: string) => {
 	}
 });
 
+// The top-level attribute names a filter expression refers to, through `#name` placeholders or bare names. A name after a `.` is a nested segment, and a bare word before `(` is a function, so neither counts.
+const FILTER_KEYWORDS = new Set(["AND", "OR", "NOT", "IN", "BETWEEN"]);
+function filterAttributeNames (expression: string, names: {[name: string]: string}): string[] {
+	return [...expression.matchAll(/(?<![.\w#:])(#\w+|[A-Za-z_]\w*)(?!\w|\s*\()/gu)].map(([, name]) => name.startsWith("#") ? names[name] : FILTER_KEYWORDS.has(name.toUpperCase()) ? undefined : name).filter(Boolean);
+}
+
 ItemRetriever.prototype.getRequest = async function (this: ItemRetriever): Promise<any> {
 	const {model} = this.getInternalProperties(internalProperties).internalSettings;
 	const table = model.getInternalProperties(internalProperties).table();
@@ -196,7 +202,8 @@ ItemRetriever.prototype.getRequest = async function (this: ItemRetriever): Promi
 		const [key, value] = entry;
 		const filterExpressionIndex = object.FilterExpression.findIndex((item) => item.includes(key));
 		const filterExpression = object.FilterExpression[filterExpressionIndex];
-		if (filterExpression.includes("attribute_exists") || filterExpression.includes("contains")) {
+		// A negated comparison (`NOT (a IN (...))`, `NOT begins_with (...)`) isn't allowed in a KeyConditionExpression, so it stays in the filter.
+		if (filterExpression.includes("attribute_exists") || filterExpression.includes("contains") || filterExpression.startsWith("NOT ")) {
 			return;
 		}
 		object.ExpressionAttributeNames[`#${prefix}a`] = value;
@@ -217,8 +224,10 @@ ItemRetriever.prototype.getRequest = async function (this: ItemRetriever): Promi
 			utils.object.delete(object.FilterExpression, previousElementIndex);
 		}
 	}
+	let queryKeyAttributes: string[] | undefined;
 	if (this.getInternalProperties(internalProperties).internalSettings.typeInformation.type === "query") {
 		const index = utils.array_flatten(Object.values(indexes)).find((index) => index.IndexName === object.IndexName) || indexes.TableIndex;
+		queryKeyAttributes = index.KeySchema.map((item) => item.AttributeName);
 		const {hash, range} = index.KeySchema.reduce((res, item) => {
 			res[item.KeyType.toLowerCase()] = item.AttributeName;
 			return res;
@@ -265,6 +274,16 @@ ItemRetriever.prototype.getRequest = async function (this: ItemRetriever): Promi
 	}
 	if (object.FilterExpression === "") {
 		delete object.FilterExpression;
+	}
+	// DynamoDB refuses a filter on a key attribute of the queried table or index ("Filter Expression can only contain non-primary key attributes"), and some local emulators accept it, so the query fails here, before it's sent.
+	if (queryKeyAttributes && object.FilterExpression) {
+		// A filter always comes with ExpressionAttributeNames: conditions build them, and a raw condition object must have them.
+		const filtered = filterAttributeNames(object.FilterExpression, object.ExpressionAttributeNames);
+		const keyAttribute = queryKeyAttributes.find((attribute) => filtered.includes(attribute));
+		if (keyAttribute) {
+			const target = object.IndexName ? `index "${object.IndexName}"` : `table "${object.TableName}"`;
+			throw new CustomError.InvalidParameter(`The query on ${target} filters on its key attribute "${keyAttribute}", which DynamoDB refuses. A key attribute takes only a key condition (=, <, <=, >, >=, BETWEEN or begins_with). For a set of values, run one query per value, or query an index where "${keyAttribute}" isn't a key.`);
+		}
 	}
 
 	return object;
