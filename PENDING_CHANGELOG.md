@@ -2,6 +2,10 @@
 
 ---
 
+### 🚨 Breaking Changes 🚨
+
+- A query that filters on a key attribute of the table or of the index it queries now throws an `InvalidParameter` error before it is sent. This is a condition on a hash or range key attribute that stays in the `FilterExpression`, such as `exists` or `contains` on a range key, a second condition on a key attribute, or the same in a raw condition. DynamoDB rejects such a query with `ValidationException: Filter Expression can only contain non-primary key attributes`, but some local emulators accept it, so it could pass local tests and fail against DynamoDB. For a set of values, run one query per value, or query an index where the attribute isn't a key. A key attribute of the table that the queried index only projects can still be filtered
+
 ### Maintenance
 
 - Use ARM Java 17 for Crowdin when publishing release documentation to rrainn Cloud Pages

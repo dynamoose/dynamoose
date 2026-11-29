@@ -5,13 +5,15 @@ Dynamoose provides the ability to query a model by using the `Model.query` funct
 This is the basic entry point to construct a query request. When running a query you must specify at least the hashKey of the item(s). This can either be the hashKey of the table, or the hashKey of an index. The filter property is optional and can either be an object or a string representing the key you which to first filter on. In the event you don't pass in any parameters and don't call any other methods on the query object it will query with no filters or options.
 
 ```js
-Cat.query("breed").contains("Terrier").exec() // will query all items where the hashKey `breed` contains `Terrier`
-Cat.query({"breed": {"contains": "Terrier"}}).exec() // will query all items where the hashKey `breed` contains `Terrier`
+Cat.query("breed").eq("Terrier").exec() // will query all items where the hashKey `breed` is `Terrier`
+Cat.query({"breed": {"eq": "Terrier"}}).exec() // will query all items where the hashKey `breed` is `Terrier`
 ```
 
-If you pass an object into `Model.query` the object for each key should contain the comparison type. For example, in the last example above, `contains` was our comparison type. This comparison type must match one of the comparison type functions listed on this page.
+If you pass an object into `Model.query` the object for each key should contain the comparison type. For example, in the last example above, `eq` was our comparison type. This comparison type must match one of the comparison type functions listed on this page.
 
 `Model.query()` combines both the `KeyConditionExpression` and the `FilterExpression` from DynamoDB. If you query for an attribute that you defined as your hashKey or rangeKey DynamoDB will use `KeyConditionExpression`. This could be the most performant and cost efficient way to query for. If querying for attributes that are not defined as your hashKey or rangeKey DynamoDB might select more items at first and then filter the result which could have a bad impact on performance and costs.
+
+A condition on a hashKey or rangeKey attribute of the table or of the index the query uses must be one a key condition takes: `eq` on the hashKey, and `eq`, `lt`, `le`, `gt`, `ge`, `between` or `beginsWith` on the rangeKey, once per attribute. Any other condition on a key attribute, such as `exists`, `contains` or a second condition on the same key, would go in the `FilterExpression`, which DynamoDB rejects for a key attribute, so `query.exec` throws an `InvalidParameter` error before the request is sent. For a set of values, run one query per value, or query an index where the attribute isn't a key.
 
 :::note
 If you use a raw DynamoDB condition object you must specify the index name using [`query.using(index)`](#queryusingindex). This only applies if you pass in a raw condition object (not using the Dynamoose Condition helper methods).
