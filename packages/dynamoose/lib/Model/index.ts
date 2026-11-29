@@ -830,8 +830,9 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 						&& schema.attributes().some((a) => a.startsWith(`${subKey}.`))) {
 						const merged = withoutUndefined(subValue);
 						const requiredPaths = replacedPaths(subKey, merged);
-						const checksRequired = requiredAttributes(schema).some((attribute) => requiredPaths.some((path) => attribute === path || attribute.startsWith(`${path}.`)));
-						const schemaSettings = {...updateType.objectFromSchemaSettings, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": checksRequired ? "nested" : false, requiredPaths};
+						// The required attributes at or under the paths written whole: only their values need checking.
+						const requiredUnderPaths = requiredAttributes(schema).filter((attribute) => requiredPaths.some((path) => attribute === path || attribute.startsWith(`${path}.`)));
+						const schemaSettings = {...updateType.objectFromSchemaSettings, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": requiredUnderPaths.length > 0 ? "nested" : false, requiredPaths, "requiredAttributes": requiredUnderPaths};
 						// The schema can also leave nothing to write, by dropping properties it doesn't define.
 						const processed = withoutUndefined((await this.Item.objectFromSchema({[subKey]: merged}, this, schemaSettings as any))[subKey] || {});
 						if (Object.keys(processed).length === 0) {

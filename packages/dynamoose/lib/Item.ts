@@ -633,6 +633,8 @@ export interface ItemObjectFromSchemaSettings {
 	required?: boolean | "nested";
 	// With `required: "nested"`, the paths whose attributes are checked. Without it, every key of the object is a path.
 	requiredPaths?: string[];
+	// With `requiredPaths`: the schema's required attributes at or under them. When each of their values is there, the required check has nothing to find, so it doesn't walk the object.
+	requiredAttributes?: string[];
 	enum?: boolean;
 	populate?: boolean;
 	combine?: boolean;
@@ -855,7 +857,9 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			}
 		}
 	}
-	if (settings.required) {
+	// Merge mode passes the required attributes it writes. When each of their values is there, none can be missing and the walk below is skipped. Otherwise it runs, and reports the first missing one as it always has.
+	const requiredValuesPresent = Boolean(settings.requiredAttributes) && settings.requiredAttributes.every((attribute) => utils.dynamoose.required_values_present(returnObject, attribute));
+	if (settings.required && !requiredValuesPresent) {
 		let attributesToCheck = await Item.attributesWithSchema(returnObject, model);
 		if (settings.required === "nested") {
 			const paths = settings.requiredPaths || utils.object.keys(returnObject);
