@@ -1672,14 +1672,24 @@ describe("Query", () => {
 	});
 
 	describe("Negated conditions on key attributes", () => {
-		it("Should not move a negated range key condition into the KeyConditionExpression", async () => {
+		it("Should refuse before sending a negated range key condition, which can't be a key condition", async () => {
 			queryPromiseResolver = () => ({"Items": []});
 			const Dog = dynamoose.model("Dog", {"id": {"type": Number, "hashKey": true}, "name": {"type": String, "rangeKey": true}});
 			new dynamoose.Table("Dog", [Dog]);
-			await Dog.query("id").eq(1).where("name").not().between("a", "m").exec();
+			const error = new CustomError.InvalidParameter("The query on table \"Dog\" filters on its key attribute \"name\", which DynamoDB refuses. A key attribute takes only a key condition (=, <, <=, >, >=, BETWEEN or begins_with). For a set of values, run one query per value, or query an index where \"name\" isn't a key.");
+			await expect(Dog.query("id").eq(1).where("name").not().between("a", "m").exec()).rejects.toEqual(error);
+			await expect(Dog.query("id").eq(1).where("name").not().beginsWith("C").exec()).rejects.toEqual(error);
+			expect(queryParams).toBeNull();
+		});
+
+		it("Should keep a negated condition on an attribute that isn't a key in the FilterExpression", async () => {
+			queryPromiseResolver = () => ({"Items": []});
+			const Dog = dynamoose.model("Dog", {"id": {"type": Number, "hashKey": true}, "name": {"type": String, "rangeKey": true}, "breed": String});
+			new dynamoose.Table("Dog", [Dog]);
+			await Dog.query("id").eq(1).where("breed").not().between("a", "m").exec();
 			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
 			expect(queryParams.FilterExpression).toEqual("NOT (#a1 BETWEEN :v1_1 AND :v1_2)");
-			await Dog.query("id").eq(1).where("name").not().beginsWith("C").exec();
+			await Dog.query("id").eq(1).where("breed").not().beginsWith("C").exec();
 			expect(queryParams.KeyConditionExpression).toEqual("#qha = :qhv");
 			expect(queryParams.FilterExpression).toEqual("NOT begins_with (#a1, :v1)");
 		});
