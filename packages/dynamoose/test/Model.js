@@ -3668,6 +3668,16 @@ describe("Model", () => {
 					return expect(callType.func(User).bind(User)({"id": 1}, {"name": "Bob"})).resolves.toEqual();
 				});
 
+				it("Should update an attribute to an empty list whose elements are required", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "tags": {"type": Array, "schema": [{"type": String, "required": true}]}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"tags": []});
+					expect(updateItemParams.UpdateExpression).toEqual("SET #a0 = :v0");
+					expect(updateItemParams.ExpressionAttributeValues).toEqual({":v0": {"L": []}});
+				});
+
 				it("Should not throw error if not modifying required property", () => {
 					updateItemFunction = () => Promise.resolve({});
 					User = dynamoose.model("User", {"id": Number, "name": {"type": String, "required": true}, "friends": {"type": Set, "schema": [String]}});
