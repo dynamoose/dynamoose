@@ -20,6 +20,7 @@ import {Instance} from "../Instance";
 import returnModel from "../utils/dynamoose/returnModel";
 const {internalProperties} = Internal.General;
 
+// A schema only changes after it is created when a Table adds its TTL attribute, at the top level and not required, before any update runs, so these per-schema lists stay valid.
 // The attributes a schema requires, found once per schema. Merge mode checks required properties only inside the values it writes whole, and skips that check when no required attribute is at or under one of them.
 const requiredAttributesCache = new WeakMap<Schema, string[]>();
 const requiredAttributes = (schema: Schema): string[] => {
@@ -30,6 +31,16 @@ const requiredAttributes = (schema: Schema): string[] => {
 			return Array.isArray(required) ? required.some(Boolean) : Boolean(required);
 		});
 		requiredAttributesCache.set(schema, result);
+	}
+	return result;
+};
+// The schema's attributes as a set, found once per schema, for checking many paths against it.
+const schemaAttributeSetCache = new WeakMap<Schema, Set<string>>();
+const schemaAttributeSet = (schema: Schema): Set<string> => {
+	let result = schemaAttributeSetCache.get(schema);
+	if (!result) {
+		result = new Set(schema.attributes());
+		schemaAttributeSetCache.set(schema, result);
 	}
 	return result;
 };
@@ -998,7 +1009,16 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 				}
 				convertValue(valueKey, attribute);
 			});
-			Object.entries(mergeValuePaths).forEach(([valueKey, attributePath]) => convertValue(valueKey, attributePath));
+			// A merge mode value at a path the schema doesn't define (a `saveUnknown` property) is left as it is: its type would come from the value itself, and only a Set type converts, which a Set value already is.
+			const mergeValues = Object.entries(mergeValuePaths);
+			if (mergeValues.length > 0) {
+				const schemaAttributes = schemaAttributeSet(schema);
+				mergeValues.forEach(([valueKey, attributePath]) => {
+					if (schemaAttributes.has(attributePath)) {
+						convertValue(valueKey, attributePath);
+					}
+				});
+			}
 
 			returnObject.ExpressionAttributeValues = this.Item.objectToDynamo(returnObject.ExpressionAttributeValues);
 			if (Object.keys(returnObject.ExpressionAttributeValues).length === 0) {

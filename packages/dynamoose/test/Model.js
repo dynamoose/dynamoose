@@ -4114,6 +4114,8 @@ describe("Model", () => {
 					new dynamoose.Table("User", [User]);
 
 					await callType.func(User).bind(User)({"id": 1}, {"data": {"name": "Bob"}}, {"merge": true});
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"name": "Tim"}}, {"merge": true});
+					expect(updateItemParams.ExpressionAttributeValues).toEqual({":v2": {"S": "Tim"}});
 					await expect(callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{}]}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.people.0.id is a required property but has no value when trying to save item"));
 				});
 
