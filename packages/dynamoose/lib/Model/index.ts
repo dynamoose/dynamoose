@@ -20,6 +20,20 @@ import {Instance} from "../Instance";
 import returnModel from "../utils/dynamoose/returnModel";
 const {internalProperties} = Internal.General;
 
+// The attributes a schema requires, found once per schema. Merge mode checks required properties only inside the values it writes whole, and skips that check when no required attribute is at or under one of them.
+const requiredAttributesCache = new WeakMap<Schema, string[]>();
+const requiredAttributes = (schema: Schema): string[] => {
+	let result = requiredAttributesCache.get(schema);
+	if (!result) {
+		result = schema.attributes().filter((attribute) => {
+			const required = schema.getAttributeSettingValue("required", attribute);
+			return Array.isArray(required) ? required.some(Boolean) : Boolean(required);
+		});
+		requiredAttributesCache.set(schema, result);
+	}
+	return result;
+};
+
 type UpdatePartial<T> =
   | DeepPartial<T>
   | { $SET: DeepPartial<T> }
@@ -804,7 +818,9 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 					if (mergeEnabled && dynamoType === "M" && updateType.name === "$SET" && subValue !== null && typeof subValue === "object" && Object.keys(subValue).length > 0
 						&& schema.attributes().some((a) => a.startsWith(`${subKey}.`))) {
 						const merged = withoutUndefined(subValue);
-						const schemaSettings = {...updateType.objectFromSchemaSettings, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": "nested", "requiredPaths": replacedPaths(subKey, merged)};
+						const requiredPaths = replacedPaths(subKey, merged);
+						const checksRequired = requiredAttributes(schema).some((attribute) => requiredPaths.some((path) => attribute === path || attribute.startsWith(`${path}.`)));
+						const schemaSettings = {...updateType.objectFromSchemaSettings, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": checksRequired ? "nested" : false, requiredPaths};
 						// The schema can also leave nothing to write, by dropping properties it doesn't define.
 						const processed = withoutUndefined((await this.Item.objectFromSchema({[subKey]: merged}, this, schemaSettings as any))[subKey] || {});
 						if (Object.keys(processed).length === 0) {

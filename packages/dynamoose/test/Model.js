@@ -4092,6 +4092,31 @@ describe("Model", () => {
 					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"address": {}}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.address.street is a required property but has no value when trying to save item"));
 				});
 
+				it("Should check a required property a merged map sets to null, where its type allows null", () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": {"type": [String, dynamoose.type.NULL], "required": true}, "age": Number}}});
+					new dynamoose.Table("User", [User]);
+
+					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"name": null, "age": 3}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.name is a required property but has no value when trying to save item"));
+				});
+
+				it("Should check required properties inside an array whose objects have several type definitions when {merge: true} is passed", () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": String, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": [{"type": Number, "required": true}, {"type": String, "required": true}]}}]}}}});
+					new dynamoose.Table("User", [User]);
+
+					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{}]}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.people.0.id is a required property but has no value when trying to save item"));
+				});
+
+				it("Should check required properties on each merge update of the same model", async () => {
+					updateItemFunction = () => Promise.resolve({});
+					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": String, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}}}]}}}});
+					new dynamoose.Table("User", [User]);
+
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"name": "Bob"}}, {"merge": true});
+					await expect(callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{}]}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.people.0.id is a required property but has no value when trying to save item"));
+				});
+
 				it("Should still skip required properties a merged map leaves out", async () => {
 					updateItemFunction = () => Promise.resolve({});
 					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": {"type": String, "required": true}, "people": {"type": Array, "schema": [{"type": Object, "schema": {"id": {"type": Number, "required": true}}}]}}}});
