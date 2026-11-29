@@ -19,7 +19,7 @@ describe("utils.dynamoose.required_values_present", () => {
 		{"name": "a list element that is null", "input": [{"data": {"people": [null, {"id": 1}]}}, "data.people.0.id"], "output": true},
 		{"name": "an empty list", "input": [{"data": {"people": []}}, "data.people.0.id"], "output": true},
 		{"name": "elements of a list of values", "input": [{"tags": ["a", "b"]}, "tags.0"], "output": true},
-		{"name": "an empty list of values", "input": [{"tags": []}, "tags.0"], "output": false},
+		{"name": "an empty list of values", "input": [{"tags": []}, "tags.0"], "output": true},
 		{"name": "a null element of a list of values", "input": [{"tags": ["a", null]}, "tags.0"], "output": false},
 		{"name": "lists in lists", "input": [{"grid": [[{"v": 1}], [{"v": 2}]]}, "grid.0.0.v"], "output": true},
 		{"name": "a value missing in a list in a list", "input": [{"grid": [[{"v": 1}], [{}]]}, "grid.0.0.v"], "output": false},

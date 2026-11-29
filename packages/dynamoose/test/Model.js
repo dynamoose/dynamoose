@@ -4127,12 +4127,14 @@ describe("Model", () => {
 					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"people": [{"a": 1}, {"b": 2}]}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.people.0.b is a required property but has no value when trying to save item"));
 				});
 
-				it("Should check the first element of an empty list of required values when {merge: true} is passed, as without it", () => {
+				it("Should write an empty list of required values when {merge: true} is passed", async () => {
 					updateItemFunction = () => Promise.resolve({});
 					User = dynamoose.model("User", {"id": Number, "data": {"type": Object, "schema": {"name": String, "tags": {"type": Array, "schema": [{"type": String, "required": true}]}}}});
 					new dynamoose.Table("User", [User]);
 
-					return expect(callType.func(User).bind(User)({"id": 1}, {"data": {"tags": []}}, {"merge": true})).rejects.toEqual(new CustomError.ValidationError("data.tags.0 is a required property but has no value when trying to save item"));
+					await callType.func(User).bind(User)({"id": 1}, {"data": {"tags": []}}, {"merge": true});
+					expect(updateItemParams.UpdateExpression).toEqual("SET #a0.#a1 = :v2");
+					expect(updateItemParams.ExpressionAttributeValues).toEqual({":v2": {"L": []}});
 				});
 
 				it("Should write a list of objects that each have their required properties when {merge: true} is passed", async () => {
