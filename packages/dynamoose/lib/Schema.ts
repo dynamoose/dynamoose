@@ -834,6 +834,8 @@ interface SchemaInternalProperties {
 	getDefaultMapAttribute: (attribute: string) => string;
 	getIndexAttributes: () => {index: IndexDefinition; attribute: string}[];
 	getTimestampAttributes: () => GetTimestampAttributesType;
+	standardKey: (key: string) => string;
+	hasNumberNamedProperties: () => boolean;
 }
 
 type GetTimestampAttributesType = ({
@@ -1095,6 +1097,15 @@ export class Schema extends InternalPropertiesClass<SchemaInternalProperties> {
 		this.setInternalProperties(internalProperties, {
 			"schemaObject": parsedObject,
 			"settings": parsedSettings,
+			// The attribute path with each list index written as `0`, as the schema names list elements.
+			// A key without a number part has nothing to standardize, so most keys skip the walk.
+			"standardKey": (key: string): string => {
+				if (!/\.\d/u.test(key)) {
+					return key;
+				}
+				return hasNumberNamedProperties(this) ? walkAttributePath(this, key, {"tolerant": true}).standardKeyParts.join(".") : standardKeyForAnySchema(key);
+			},
+			"hasNumberNamedProperties": (): boolean => hasNumberNamedProperties(this),
 			"getMapSettingValuesForKey": (key: string, settingNames?: string[]): string[] => utils.array_flatten(mapSettingNames.filter((name) => !settingNames || settingNames.includes(name)).map((mapSettingName) => {
 				const result = this.getAttributeSettingValue(mapSettingName, key);
 				if (Array.isArray(result)) {
@@ -1615,29 +1626,77 @@ Schema.prototype.attributes = function (this: Schema, object?: ObjectType, setti
 	return main(this.getInternalProperties(internalProperties).schemaObject);
 };
 
-Schema.prototype.getAttributeValue = function (this: Schema, key: string, settings?: {standardKey?: boolean; typeIndexOptionMap?: {}}): AttributeDefinition {
-	const previousKeyParts = [];
-	let result = (settings?.standardKey ? key : key.replace(/\.\d+/gu, ".0")).split(".").reduce((result, part) => {
+// Walks the schema definition along an attribute path. A number in the path is a list index, written as `0` for every element (`people.3.id` is `people.0.id`), only where the schema has a list. Under a map a number is the name of a property, such as `data.3` for a map with a "3" property.
+// With `tolerant`, a path that leaves the schema keeps its remaining parts as they are instead of throwing, so its standard key can still be found.
+// With `standardKey`, the key is already standard and each part is used as it is.
+function walkAttributePath (schema: Schema, key: string, settings: {typeIndexOptionMap?: {}; tolerant?: boolean; standardKey?: boolean}): {value: AttributeDefinition; standardKeyParts: string[]} {
+	const partFor = settings.standardKey ? (definition: any, part: string): string => part : (definition: any, part: string): string => definition && Array.isArray(definition.schema) && /^\d+$/u.test(part) ? "0" : part;
+	const previousKeyParts: string[] = [];
+	let result: any = {"schema": schema.getInternalProperties(internalProperties).schemaObject};
+	for (const rawPart of key.split(".")) {
 		if (Array.isArray(result)) {
-			const predefinedIndex = settings && settings.typeIndexOptionMap && settings.typeIndexOptionMap[previousKeyParts.join(".")];
+			const predefinedIndex = settings.typeIndexOptionMap && settings.typeIndexOptionMap[previousKeyParts.join(".")];
 			if (predefinedIndex !== undefined) {
 				result = result[predefinedIndex];
 			} else {
-				result = result.find((item) => item.schema && item.schema[part]);
+				result = result.find((item) => item.schema && item.schema[partFor(item, rawPart)]);
 			}
 		}
+		// Past the end of the schema, a tolerant walk keeps the remaining parts as they are.
+		if (settings.tolerant && (!result || typeof result !== "object")) {
+			result = undefined;
+			previousKeyParts.push(rawPart);
+			continue;
+		}
+		const part = partFor(result, rawPart);
 		previousKeyParts.push(part);
-		return utils.object.get(result.schema, part);
-	}, {"schema": this.getInternalProperties(internalProperties).schemaObject} as any);
+		result = utils.object.get(result.schema, part);
+	}
 
 	if (Array.isArray(result)) {
-		const predefinedIndex = settings && settings.typeIndexOptionMap && settings.typeIndexOptionMap[previousKeyParts.join(".")];
+		const predefinedIndex = settings.typeIndexOptionMap && settings.typeIndexOptionMap[previousKeyParts.join(".")];
 		if (predefinedIndex !== undefined) {
 			result = result[predefinedIndex];
 		}
 	}
 
+	return {"value": result, "standardKeyParts": previousKeyParts};
+}
+// Whether the schema has a nested map property named by a number (such as `data.3`). Found once per schema, from the schema's definitions (the lookup methods use this, so it can't use them). Only such a schema needs the walk above to tell a property from a list index; any other schema writes every number in a path as `0`, which is faster. A top-level attribute named by a number doesn't count, as the first part of a path is never a list index.
+// A schema only changes after it is created when a Table adds its TTL attribute at the top level, so the answer stays valid.
+const numberNamedPropertiesCache = new WeakMap<Schema, boolean>();
+function hasNumberNamedProperties (schema: Schema): boolean {
+	let result = numberNamedPropertiesCache.get(schema);
+	if (result === undefined) {
+		const seen = new Set<any>();
+		// A nested Schema is stored as its definitions, so the scan only meets plain definitions.
+		const scanDefinition = (definition: any): boolean => {
+			if (Array.isArray(definition)) {
+				return definition.some(scanDefinition);
+			}
+			if (!definition || typeof definition !== "object" || seen.has(definition)) {
+				return false;
+			}
+			seen.add(definition);
+			const nested = definition.schema;
+			if (Array.isArray(nested)) {
+				return nested.some(scanDefinition);
+			}
+			return Boolean(nested) && typeof nested === "object" && (Object.keys(nested).some((name) => /^\d+$/u.test(name)) || scanProperties(nested));
+		};
+		const scanProperties = (properties: any): boolean => Object.values(properties).some(scanDefinition);
+		result = scanProperties(schema.getInternalProperties(internalProperties).schemaObject);
+		numberNamedPropertiesCache.set(schema, result);
+	}
 	return result;
+}
+const standardKeyForAnySchema = (key: string): string => key.replace(/\.\d+/gu, ".0");
+// `standardKey` is kept for callers that already pass a standard key.
+Schema.prototype.getAttributeValue = function (this: Schema, key: string, settings?: {standardKey?: boolean; typeIndexOptionMap?: {}}): AttributeDefinition {
+	if (!hasNumberNamedProperties(this)) {
+		return walkAttributePath(this, settings?.standardKey ? key : standardKeyForAnySchema(key), {"typeIndexOptionMap": settings?.typeIndexOptionMap, "standardKey": true}).value;
+	}
+	return walkAttributePath(this, key, {"typeIndexOptionMap": settings?.typeIndexOptionMap}).value;
 };
 
 function retrieveTypeInfo (type: string, isSet: boolean, key: string, typeSettings: AttributeDefinitionTypeSettings): DynamoDBTypeResult | DynamoDBSetTypeResult {
@@ -1653,8 +1712,7 @@ function retrieveTypeInfo (type: string, isSet: boolean, key: string, typeSettin
 }
 // TODO: using too many `as` statements in the function below. We should clean this up.
 Schema.prototype.getAttributeTypeDetails = function (this: Schema, key: string, settings: {standardKey?: boolean; typeIndexOptionMap?: {}} = {}): DynamoDBTypeResult | DynamoDBSetTypeResult | DynamoDBTypeResult[] | DynamoDBSetTypeResult[] {
-	const standardKey = settings.standardKey ? key : key.replace(/\.\d+/gu, ".0");
-	const val = this.getAttributeValue(standardKey, {...settings, "standardKey": true});
+	const val = this.getAttributeValue(key, settings);
 	if (typeof val === "undefined") {
 		throw new CustomError.UnknownAttribute(`Invalid Attribute: ${key}`);
 	}
