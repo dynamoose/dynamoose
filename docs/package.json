@@ -10,7 +10,7 @@
     "prebuild": "cd .. && npm run build && cd docs && node process.js"
   },
   "dependencies": {
-    "@crowdin/cli": "^4.5.0",
+    "@crowdin/cli": "^5.6.1",
     "@docusaurus/core": "3.6.3",
     "@docusaurus/preset-classic": "3.6.3",
     "@docusaurus/remark-plugin-npm2yarn": "^3.6.3",
